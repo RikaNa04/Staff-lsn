@@ -147,6 +147,11 @@ button.p:hover{filter:brightness(1.15);box-shadow:0 0 18px #b3202a66}
   .cols,.cols.c4{grid-template-columns:1fr}
   main{padding:22px 14px}
 }
+
+/* ---------- Ajouts base de données ---------- */
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#2a0d10;border:1px solid var(--ac2);color:#fff;padding:10px 18px;z-index:99;font:15px var(--body);box-shadow:0 8px 30px #000a;max-width:90vw}
+.toast.ok{background:#0f2418;border-color:var(--ok)}
+code{font:14px ui-monospace,Consolas,monospace;background:#0b0b10;border:1px solid var(--bd2);padding:1px 6px}
 </style>
 </head>
 <body>
@@ -154,7 +159,13 @@ button.p:hover{filter:brightness(1.15);box-shadow:0 0 18px #b3202a66}
 <nav id="nav"></nav>
 <main id="main"></main>
 </div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
+/* ===== Configuration Supabase (valeurs publiques, à renseigner une fois) ===== */
+const SUPABASE_URL="https://VOTRE-PROJET.supabase.co";
+const SUPABASE_KEY="VOTRE-CLE-ANON";
+const CONFIGURED=!/VOTRE-/.test(SUPABASE_URL+SUPABASE_KEY);
+
 /* ===== Données ===== */
 const ROLES=[
 {id:"fondateur",n:"Fondateur",i:"👑",c:"#d4a017",d:"Vision, décisions et direction du serveur."},
@@ -172,100 +183,103 @@ const KINDS=["🎉 Event","🎭 Session RP","📢 Réunion staff","🔧 Maintena
 const MN=["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 const SAN=["Avertissement","Mute","Kick","Ban temporaire","Ban définitif"];
 const CS=["Reçue","Entretien","Acceptée","Refusée"];
-const EXTRA=[["staff","👥 Staff"],["passwords","🔑 Mots de passe"],["cal","📅 Calendrier"],["ann","📢 Annonces"],["rules","📜 Règlement"],["ideas","💡 Idées"],["suivimodo","🛡️ Suivi modération"],["suivirecru","📋 Suivi recrutement"]];
-const DEFAULT_ADMIN_USER="rika_wep",DEFAULT_ADMIN_PASS="RikaAdmin2026!";
+const EXTRA=[["staff","👥 Staff"],["accounts","🔑 Comptes"],["cal","📅 Calendrier"],["ann","📢 Annonces"],["rules","📜 Règlement"],["ideas","💡 Idées"],["suivimodo","🛡️ Suivi modération"],["suivirecru","📋 Suivi recrutement"]];
+const ONLINE_MS=150000;
 
-let S={tasks:[],notes:{}},view="home",ADM=false,ME=null,calM=new Date(),selD="",sf="",ssort="role",sq="",pwVis={};
-try{const r=localStorage.getItem("rp-org");if(r)S=JSON.parse(r)}catch(e){}
+const emptyD=()=>({tasks:[],notes:{},events:[],ann:[],ideas:[],rules:"",sanc:[],cand:[]});
+let sb=null,ME=null,ADM=false,P=[],D=emptyD(),view="home",calM=new Date(),selD="",sf="",ssort="role",sq="",sig="";
 
 /* ===== Utilitaires ===== */
-const save=()=>{try{localStorage.setItem("rp-org",JSON.stringify(S))}catch(e){}};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const pad=n=>String(n).padStart(2,"0");
 const ds=(y,m,d)=>`${y}-${pad(m+1)}-${pad(d)}`;
-const fd=d=>d.split("-").reverse().join("/");
+const fd=d=>String(d||"").split("-").reverse().join("/");
 const today=()=>{const d=new Date();return ds(d.getFullYear(),d.getMonth(),d.getDate())};
-const cnt=(r,s)=>S.tasks.filter(t=>t.role===r&&(s===undefined||t.st===s)).length;
+const lc=s=>String(s).toLowerCase();
+const cnt=(r,s)=>D.tasks.filter(t=>t.role===r&&(s===undefined||t.st===s)).length;
 const roleIdx=id=>{const i=ROLES.findIndex(r=>r.id===id);return i<0?99:i};
 const roleOf=id=>ROLES.find(r=>r.id===id);
-const getRoles=m=>Array.isArray(m.roles)&&m.roles.length?m.roles:(m.r?[m.r]:["modo"]);
+const getRoles=m=>Array.isArray(m.roles)&&m.roles.length?m.roles:["modo"];
 const bestRoleIdx=m=>Math.min(...getRoles(m).map(roleIdx));
-const byName=(a,b)=>a.n.localeCompare(b.n,"fr",{sensitivity:"base"});
-const lc=s=>String(s).toLowerCase();
-const genPw=()=>[...crypto.getRandomValues(new Uint8Array(8))].map(x=>"abcdefghjkmnpqrstuvwxyz23456789"[x%31]).join("");
-async function sha(s){
-  try{const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("rp:"+s));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
-  catch(e){return"x"+btoa(unescape(encodeURIComponent(s)))}
-}
-/* En-tête de page */
+const byName=(a,b)=>a.pseudo.localeCompare(b.pseudo,"fr",{sensitivity:"base"});
+const hasRole=r=>ADM||(!!ME&&getRoles(ME).includes(r));
+const canEdit=hasRole,canView=()=>!!ME;
+const onlineP=p=>!!ME&&(p.id===ME.id||(p.last_seen&&Date.now()-new Date(p.last_seen).getTime()<ONLINE_MS));
+const members=()=>P.filter(p=>p.status==="ok");
 const hd=(eye,title,sub)=>`<header class="ph"><div class="eye">${eye}</div><h2>${title}</h2>${sub?`<p class="sub">${sub}</p>`:""}<div class="orn"><i></i>✦<i></i></div></header>`;
 const lockH=t=>hd("Archive restreinte",t,"🔒 Réservé au staff connecté.");
+/* Le pseudo devient un identifiant technique (jamais envoyé d'e-mail) */
+async function em(p){
+  const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("lsn:"+p.trim().toLowerCase()));
+  return"u"+[...new Uint8Array(b)].slice(0,16).map(x=>x.toString(16).padStart(2,"0")).join("")+"@lsn-staff.app";
+}
+function toast(msg,ok){
+  const t=document.createElement("div");t.className="toast"+(ok?" ok":"");t.textContent=msg;
+  document.body.appendChild(t);setTimeout(()=>t.remove(),3500);
+}
 
-/* ===== Initialisation / comptes ===== */
-function fix(){
-  for(const k of ["staff","events","ann","ideas","acc","sanc","cand"])if(!Array.isArray(S[k]))S[k]=[];
-  S.rules=S.rules||"";S.tasks=S.tasks||[];S.notes=S.notes||{};
-  S.staff.forEach(m=>{m.roles=getRoles(m);m.r=m.roles[0]});
+/* ===== Synchronisation avec la base ===== */
+const curSig=()=>JSON.stringify([D,P.map(p=>[p.id,p.pseudo,p.status,p.roles,p.absent,p.is_admin,onlineP(p)])]);
+async function pull(){
+  const[a,b]=await Promise.all([sb.from("shared").select("key,data"),sb.from("profiles").select("*")]);
+  if(a.error||b.error)return false;
+  const nd=emptyD();a.data.forEach(r=>{if(r.key in nd)nd[r.key]=r.data});
+  D=nd;P=b.data;
+  const me=P.find(x=>x.id===ME.id);
+  if(!me||me.status!=="ok"){await logout();toast("Ton accès a été retiré.");return false}
+  ME=me;ADM=!!me.is_admin;return true;
 }
-async function ensureAdminSeed(){
-  fix();
-  const h=await sha(DEFAULT_ADMIN_PASS);
-  if(!S.adm){S.adm=h;S.admPlain=DEFAULT_ADMIN_PASS}
-  let acc=S.acc.find(a=>lc(a.p)===lc(DEFAULT_ADMIN_USER));
-  if(!acc){
-    acc={id:"acc_"+DEFAULT_ADMIN_USER,p:DEFAULT_ADMIN_USER,h,plain:DEFAULT_ADMIN_PASS,st:"ok",isAdmin:true,online:false,d:today()};
-    S.acc.push(acc);
-  }else{
-    acc.st="ok";acc.isAdmin=true;
-    acc.plain=acc.plain||DEFAULT_ADMIN_PASS;acc.h=acc.h||h;
-  }
-  const m=S.staff.find(x=>x.acc===acc.id||lc(x.n)===lc(DEFAULT_ADMIN_USER));
-  if(!m)S.staff.push({id:"staff_"+DEFAULT_ADMIN_USER,n:DEFAULT_ADMIN_USER,d:DEFAULT_ADMIN_USER,roles:["fondateur","admin"],r:"fondateur",ab:false,acc:acc.id,isAdmin:true});
-  else{
-    m.acc=acc.id;m.roles=[...new Set(["fondateur","admin",...getRoles(m)])];m.r=m.roles[0];m.isAdmin=true;
-  }
-  save();
+/* Modifie une collection partagée : relit la dernière version, applique, réécrit */
+async function mut(key,fn,quiet){
+  const r=await sb.from("shared").select("data").eq("key",key).single();
+  if(r.error){toast("Connexion à la base impossible.");return}
+  const nd=fn(r.data.data);
+  const w=await sb.from("shared").update({data:nd,updated_at:new Date().toISOString()}).eq("key",key).select("key");
+  if(w.error||!w.data.length){toast("Action refusée (droits insuffisants).");await pull();render();return}
+  D[key]=nd;if(!quiet)render();
 }
-const meAcc=()=>S.acc.find(a=>a.id===ME)||{p:""};
-const meRoles=()=>{const m=S.staff.find(x=>x.acc===ME);return m?getRoles(m):[]};
-const hasRole=r=>ADM||meRoles().includes("admin")||meRoles().includes(r);
-const canEdit=r=>hasRole(r);
-const canView=()=>ADM||!!ME;
-const isOnline=m=>{
-  if(!m.acc)return false;
-  if(m.acc===ME)return true;
-  const a=S.acc.find(x=>x.id===m.acc);
-  return !!(a&&a.online);
-};
+async function upd(id,patch){
+  const w=await sb.from("profiles").update(patch).eq("id",id).select("id");
+  if(w.error||!w.data.length)return toast("Action refusée.");
+  await pull();render();
+}
+const busy=()=>document.querySelector(".ov")||/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement&&document.activeElement.tagName);
+setInterval(async()=>{
+  if(!ME||document.hidden)return;
+  if(!(await pull()))return;
+  if(curSig()!==sig&&!busy())render();
+},8000);
+setInterval(()=>{if(ME)sb.rpc("app_heartbeat")},60000);
 
 /* ===== Navigation / rendu ===== */
 function nav(){
-  const items=EXTRA.filter(x=>x[0]!=="passwords"||ADM);
+  const items=EXTRA.filter(x=>x[0]!=="accounts"||ADM);
   const b=(v,label,extra="")=>`<button class="${view===v?"on":""}" onclick="go('${v}')">${label}${extra}</button>`;
   $("nav").innerHTML=
     `<div class="brand"><div class="k">✦ Les Sans Noms ✦</div><h1>STAFF <span>LSN</span></h1><small>Espace de l'État-Major</small></div>`+
-    b("home","📊 Tableau de bord")+
+    (ME?b("home","📊 Tableau de bord")+
     `<div class="nl">Outils</div>`+items.map(x=>b(x[0],x[1])).join("")+
     `<div class="nl">Pôles</div>`+
     ROLES.map(r=>{const n=cnt(r.id)-cnt(r.id,2);return b(r.id,`${r.i} ${r.n}`,n?`<span class="n">${n}</span>`:"")}).join("")+
-    `<button class="out" onclick="logoutAll()">⎋ Déconnexion${meAcc().p?" · "+esc(meAcc().p):""}</button>`;
+    `<button class="out" onclick="logout()">⎋ Déconnexion · ${esc(ME.pseudo)}</button>`:"");
 }
 function go(v){view=v;render()}
 function render(){
   nav();
-  if(!ME&&!ADM){$("main").innerHTML="";openGateModal();return}
+  if(!ME){$("main").innerHTML="";openGate();return}
   const r=roleOf(view);
   $("main").innerHTML=r?rolePage(r):(PAGES[view]||home)();
+  sig=curSig();
   window.scrollTo(0,0);
 }
 
 /* ===== Accueil ===== */
 function home(){
-  const t=today(),tot=S.tasks.length,done=S.tasks.filter(x=>x.st===2).length;
-  const up=S.events.filter(x=>x.d>=t).sort((a,b)=>(a.d+a.h).localeCompare(b.d+b.h)).slice(0,3);
-  const a=S.ann[S.ann.length-1];
+  const t=today(),tot=D.tasks.length,done=D.tasks.filter(x=>x.st===2).length;
+  const up=D.events.filter(x=>x.d>=t).sort((a,b)=>(a.d+a.h).localeCompare(b.d+b.h)).slice(0,3);
+  const a=D.ann[D.ann.length-1];
   return hd("Archive restreinte · Vue d'ensemble","Tableau de bord",`${tot} tâche(s) au total, ${done} terminée(s). Ouvre un pôle pour accéder à son espace.`)+
   `<div class="grid">`+ROLES.map(r=>{
     const all=cnt(r.id),d=cnt(r.id,2);
@@ -275,50 +289,52 @@ function home(){
   <div class="grid">
     <div class="card"><b>📅 Prochains événements</b>${up.map(e=>`<div class="meta">${fd(e.d)} · ${esc(e.t)}</div>`).join("")||'<div class="meta">Rien de prévu.</div>'}</div>
     <div class="card"><b>📢 Dernière annonce</b><div class="meta">${a?esc(a.t)+" — "+esc(a.x):"Aucune annonce."}</div></div>
-    <div class="card"><b>👥 Staff</b><div class="meta">${S.staff.length} membre(s)</div></div>
+    <div class="card"><b>👥 Staff</b><div class="meta">${members().length} membre(s) · 🟢 ${members().filter(onlineP).length} connecté(s)</div></div>
   </div>`;
 }
 
 /* ===== Pages de rôle ===== */
 function rolePage(r){
-  const ts=S.tasks.filter(t=>t.role===r.id);
+  const ts=D.tasks.filter(t=>t.role===r.id);
   return`<div style="--c:${r.c}">`+hd("Pôle · "+r.n,`${r.i} ${r.n}`,r.d)+
   `<form class="add card" onsubmit="addT(event,'${r.id}')"><input name="t" placeholder="Nouvelle tâche…" required maxlength="120"><input name="w" placeholder="Assigné à" maxlength="40" style="width:140px"><select name="p"><option value="h">Haute</option><option value="m" selected>Moyenne</option><option value="l">Basse</option></select><button class="p">Ajouter</button></form>
   <div class="cols">`+ST.map((s,i)=>{
     const l=ts.filter(t=>t.st===i);
     return`<div class="col"><h3>${s} (${l.length})</h3>`+l.map(t=>`<div class="task"><b>${esc(t.t)}</b><div class="meta"><span class="${t.p}">● ${PR[t.p]}</span>${t.w?` · 👤 ${esc(t.w)}`:""}</div><div class="act"><button class="b" ${i?"":"disabled"} onclick="mv('${t.id}',-1)">◀</button><button class="b" ${i<2?"":"disabled"} onclick="mv('${t.id}',1)">▶</button><button class="b" onclick="del('${t.id}')">🗑</button></div></div>`).join("")+`</div>`;
   }).join("")+`</div>
-  <h3>📝 Notes</h3><textarea placeholder="Idées, règles, liens, consignes pour ce pôle…" oninput="note('${r.id}',this.value)">${esc(S.notes[r.id]||"")}</textarea></div>`;
+  <h3>📝 Notes</h3><textarea placeholder="Idées, règles, liens, consignes pour ce pôle…" oninput="note('${r.id}',this.value)">${esc(D.notes[r.id]||"")}</textarea></div>`;
 }
-function addT(e,r){e.preventDefault();const f=e.target;S.tasks.push({id:uid(),role:r,t:f.t.value.trim(),w:f.w.value.trim(),p:f.p.value,st:0});save();render()}
-function mv(id,d){const t=S.tasks.find(x=>x.id===id);if(!t)return;t.st=Math.max(0,Math.min(2,t.st+d));save();render()}
-function del(id){S.tasks=S.tasks.filter(x=>x.id!==id);save();render()}
-function note(r,v){S.notes[r]=v;save()}
-function delK(k,id){if(!ADM&&k!=="events")return;S[k]=S[k].filter(x=>x.id!==id);save();render()}
+function addT(e,r){e.preventDefault();const f=e.target,t={id:uid(),role:r,t:f.t.value.trim(),w:f.w.value.trim(),p:f.p.value,st:0};mut("tasks",a=>[...a,t])}
+function mv(id,d){mut("tasks",a=>a.map(t=>t.id===id?{...t,st:Math.max(0,Math.min(2,t.st+d))}:t))}
+function del(id){mut("tasks",a=>a.filter(t=>t.id!==id))}
+const deb={};
+function note(r,v){D.notes[r]=v;clearTimeout(deb["n"+r]);deb["n"+r]=setTimeout(()=>mut("notes",o=>({...o,[r]:v}),true),700)}
+function rulesIn(v){D.rules=v;clearTimeout(deb.rules);deb.rules=setTimeout(()=>mut("rules",()=>v,true),700)}
+function delK(k,id){if(!ADM&&k!=="events")return;mut(k,a=>a.filter(x=>x.id!==id))}
 
 /* ===== Modales ===== */
 function modal(html){const o=document.createElement("div");o.className="ov";o.innerHTML=html;document.body.appendChild(o);return o}
-function ask(msg,cb){
-  const o=modal(`<form class="card"><span class="mt">🔑 Sécurité</span><p>${msg}</p><input type="password" autocomplete="new-password" required style="width:100%"><p class="err"></p><div class="act" style="margin-top:10px"><button type="button" class="b" data-x>Annuler</button><button class="p">OK</button></div></form>`);
+function chPwd(){
+  const o=modal(`<form class="card"><span class="mt">🔑 Mon mot de passe</span><p class="meta" style="text-align:center">Nouveau mot de passe (6 caractères min.)</p><input type="password" autocomplete="new-password" required style="width:100%"><p class="err"></p><div class="act" style="margin-top:10px"><button type="button" class="b" data-x>Annuler</button><button class="p">OK</button></div></form>`);
   const f=o.firstChild,i=f.querySelector("input");i.focus();
   f.querySelector("[data-x]").onclick=()=>o.remove();
-  f.onsubmit=async e=>{e.preventDefault();const err=await cb(i.value);if(err)f.querySelector(".err").textContent=err;else o.remove()};
+  f.onsubmit=async e=>{
+    e.preventDefault();
+    if(i.value.length<6)return f.querySelector(".err").textContent="Trop court.";
+    const r=await sb.auth.updateUser({password:i.value});
+    if(r.error)return f.querySelector(".err").textContent="Impossible de changer le mot de passe.";
+    o.remove();toast("Mot de passe modifié.",1);
+  };
 }
-function chPwd(){
-  ask("Nouveau mot de passe admin (6 caractères min.) :",async p=>{
-    if(p.length<6)return"Trop court.";
-    const h=await sha(p);S.adm=h;S.admPlain=p;
-    const acc=S.acc.find(a=>a.isAdmin);if(acc){acc.h=h;acc.plain=p}
-    save();render();
-  });
-}
-function openGateModal(){
+
+/* ===== Connexion / inscription ===== */
+function openGate(){
   if(document.querySelector(".ov[data-gate]"))return;
   const o=modal(`<form class="card" method="post" action="#" autocomplete="on">
     <span class="mt">🔒 Protocole Staff LSN</span>
-    <p class="meta" style="text-align:center">Entre ton pseudo Discord et ton mot de passe. Ton navigateur pourra enregistrer tes identifiants.</p>
+    <p class="meta" style="text-align:center">Connecte-toi avec ton pseudo Discord. Pas encore de compte ? Demande un accès, un admin le validera.</p>
     <input name="username" type="text" autocomplete="username" placeholder="Pseudo Discord" required maxlength="40" style="width:100%;margin-bottom:8px">
-    <input name="password" type="password" autocomplete="current-password" placeholder="Mot de passe" required style="width:100%">
+    <input name="password" type="password" autocomplete="current-password" placeholder="Mot de passe (6 caractères min.)" required style="width:100%">
     <p class="err"></p>
     <div class="act" style="margin-top:10px"><button type="button" class="b" data-r>Demander un accès</button><button type="submit" class="p">Connexion</button></div>
   </form>`);
@@ -327,81 +343,60 @@ function openGateModal(){
   const remember=async(id,pw)=>{if(navigator.credentials&&window.PasswordCredential){try{await navigator.credentials.store(new PasswordCredential({id,password:pw,name:id}))}catch(_){}}};
   f.onsubmit=async e=>{
     e.preventDefault();
-    const p=f.username.value.trim(),pw=f.password.value,h=await sha(pw);
-    const a=S.acc.find(x=>lc(x.p)===lc(p));
-    if(!a||a.h!==h)return er("Pseudo ou mot de passe incorrect.");
-    if(a.st!=="ok")return er("Ta demande attend la validation de l’admin.");
-    ME=a.id;a.online=true;a.plain=pw;a.lastSeen=new Date().toISOString();
-    let m=S.staff.find(x=>x.acc===a.id||lc(x.n)===lc(p));
-    if(!m){m={id:uid(),n:a.p,d:a.p,roles:["modo"],r:"modo",ab:false,acc:a.id};S.staff.push(m)}
-    ADM=!!a.isAdmin||getRoles(m).includes("admin")||lc(a.p)===lc(DEFAULT_ADMIN_USER);
-    save();await remember(p,pw);o.remove();render();
+    const p=f.username.value.trim(),pw=f.password.value;
+    er("Connexion…",1);
+    const r=await sb.auth.signInWithPassword({email:await em(p),password:pw});
+    if(r.error)return er("Pseudo ou mot de passe incorrect.");
+    const me=await sb.from("profiles").select("*").eq("id",r.data.user.id).single();
+    if(me.error||!me.data||me.data.status!=="ok"){await sb.auth.signOut();return er("Ta demande attend la validation d’un admin.")}
+    ME=me.data;ADM=!!ME.is_admin;
+    await pull();sb.rpc("app_heartbeat");await remember(p,pw);
+    o.remove();view="home";render();
   };
   f.querySelector("[data-r]").onclick=async()=>{
     const p=f.username.value.trim(),w=f.password.value;
-    if(!p||w.length<4)return er("Pseudo + mot de passe (4 caractères min.).");
-    if(S.acc.some(x=>lc(x.p)===lc(p)))return er("Ce pseudo existe déjà.");
-    S.acc.push({id:uid(),p,h:await sha(w),plain:w,st:"pending",isAdmin:false,online:false,d:today()});
-    save();await remember(p,w);er("Demande envoyée. L’admin doit la valider.",1);
+    if(!p||w.length<6)return er("Pseudo + mot de passe (6 caractères min.).");
+    er("Envoi…",1);
+    const r=await sb.auth.signUp({email:await em(p),password:w,options:{data:{pseudo:p}}});
+    if(r.error)return er(/regist|exist/i.test(r.error.message)?"Ce pseudo existe déjà.":"Inscription impossible : "+r.error.message);
+    await sb.auth.signOut();await remember(p,w);
+    er("Demande envoyée. Un admin doit la valider (si tu es le tout premier compte, tu es admin : connecte-toi).",1);
   };
   f.querySelector("input[name=username]").focus();
 }
-function logoutAll(){
-  const a=S.acc.find(x=>x.id===ME);if(a){a.online=false;save()}
-  ME=null;ADM=false;render();
+async function logout(){
+  try{await sb.rpc("app_offline");await sb.auth.signOut()}catch(_){}
+  ME=null;ADM=false;P=[];D=emptyD();view="home";render();
 }
 
-/* ===== Mots de passe (admin) ===== */
-function pgPasswords(){
-  if(!ADM)return lockH("🔑 Mots de passe");
-  const rows=S.acc.slice().sort((a,b)=>a.p.localeCompare(b.p,"fr",{sensitivity:"base"})).map(a=>{
-    const m=S.staff.find(x=>x.acc===a.id||lc(x.n)===lc(a.p));
-    const rolesTxt=m?getRoles(m).map(rid=>{const ro=roleOf(rid);return ro?ro.i+" "+ro.n:""}).filter(Boolean).join(", "):"—";
-    const vis=!!pwVis[a.id];
-    const st=a.st==="pending"?`<span class="tag">⏳ En attente</span>`:(a.online||a.id===ME?`<span class="tag onl">🟢 En ligne</span>`:`<span class="tag">⚪ Hors ligne</span>`);
-    return`<tr><td><b>${esc(a.p)}</b></td><td>${rolesTxt}</td><td>${st}</td>
-      <td><span class="pwbox">${vis?(a.plain?esc(a.plain):"Non enregistré"):(a.plain?"••••••••":"—")}</span></td>
-      <td style="white-space:nowrap"><button class="b" onclick="pwVis['${a.id}']=!pwVis['${a.id}'];render()" title="Afficher / masquer">${vis?"🙈":"👁️"}</button>
-      ${a.plain?` <button class="b" onclick="copyPw('${a.id}')" title="Copier">📋</button>`:""}
-      <button class="b" onclick="resetPw('${a.id}')" title="Réinitialiser">🔄</button></td></tr>`;
+/* ===== Comptes (admin) ===== */
+function pgAccounts(){
+  if(!ADM)return lockH("🔑 Comptes");
+  const rows=P.slice().sort(byName).map(a=>{
+    const rolesTxt=getRoles(a).map(rid=>{const ro=roleOf(rid);return ro?ro.i+" "+ro.n:""}).filter(Boolean).join(", ");
+    const st=a.status==="pending"?`<span class="tag">⏳ En attente</span>`:(onlineP(a)?`<span class="tag onl">🟢 En ligne</span>`:`<span class="tag">⚪ Hors ligne</span>`);
+    const seen=a.last_seen?new Date(a.last_seen).toLocaleString("fr-FR",{dateStyle:"short",timeStyle:"short"}):"—";
+    return`<tr><td><b>${esc(a.pseudo)}</b>${a.is_admin?' <span class="tag">⚡ admin</span>':""}</td><td>${rolesTxt}</td><td>${st}</td><td>${seen}</td><td>${fd(String(a.created_at).slice(0,10))}</td>
+      <td>${a.id===ME.id?"":`<button class="b" onclick="delS('${a.id}')" title="Supprimer le compte">🗑</button>`}</td></tr>`;
   }).join("");
-  return hd("Archive restreinte · Admin","🔑 Mots de passe",`${S.acc.length} compte(s) enregistré(s). Afficher, copier ou réinitialiser.`)+
-  `<div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>Pseudo Discord</th><th>Rôle(s)</th><th>Statut</th><th>Mot de passe</th><th>Actions</th></tr></thead><tbody>${rows||`<tr><td colspan="5" class="sub">Aucun compte.</td></tr>`}</tbody></table></div>`;
-}
-function copyPw(accId){const a=S.acc.find(x=>x.id===accId);if(a&&a.plain&&navigator.clipboard)navigator.clipboard.writeText(a.plain).catch(()=>{})}
-/* Réinitialise et affiche (utilisé par l'onglet et par la fiche staff) */
-function resetPw(accId,fromStaff){
-  if(!ADM)return;
-  const a=S.acc.find(x=>x.id===accId);if(!a)return;
-  const pw=genPw();
-  sha(pw).then(h=>{
-    a.h=h;a.plain=pw;if(a.isAdmin){S.adm=h;S.admPlain=pw}
-    pwVis[accId]=true;save();
-    if(fromStaff)showPw(fromStaff);else render();
-  });
-}
-function showPw(id){
-  if(!ADM)return;
-  const m=S.staff.find(x=>x.id===id),a=m&&S.acc.find(x=>x.id===m.acc);if(!a)return;
-  const o=modal(`<form class="card"><span class="mt">🔑 ${esc(m.n)}</span><p class="meta" style="text-align:center">Mot de passe actuel :</p><p style="font:20px ui-monospace,Consolas,monospace;text-align:center;user-select:all;background:#0b0b10;border:1px solid var(--bd2);padding:10px;margin:6px 0">${a.plain?esc(a.plain):"Non enregistré (ancien compte)"}</p><div class="act" style="margin-top:12px"><button type="button" class="b" data-rst>🔄 Réinitialiser</button><button class="p">Fermer</button></div></form>`);
-  const f=o.firstChild;
-  f.onsubmit=e=>{e.preventDefault();o.remove()};
-  f.querySelector("[data-rst]").onclick=()=>{o.remove();resetPw(a.id,id)};
+  return hd("Archive restreinte · Admin","🔑 Comptes",`${P.length} compte(s) dans la base de données.`)+
+  `<div class="card" style="overflow-x:auto"><table class="tbl"><thead><tr><th>Pseudo Discord</th><th>Rôle(s)</th><th>Statut</th><th>Dernière activité</th><th>Créé le</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="meta" style="margin-top:12px">🔐 Les mots de passe sont chiffrés par la base : personne ne peut les lire. Pour en réinitialiser un : Supabase → Authentication → Users.</p>`;
 }
 
 /* ===== Staff ===== */
 function reqH(){
-  const l=S.acc.filter(a=>a.st==="pending");if(!l.length)return"";
-  return`<div class="card" style="margin-top:14px"><b>📨 Demandes d’accès (${l.length})</b>`+l.map(a=>`<div class="top" style="margin-top:8px"><span>${esc(a.p)} <span class="meta">${fd(a.d)}</span></span><span><select id="rq${a.id}">${ROLES.map(r=>`<option value="${r.id}">${r.n}</option>`).join("")}</select> <button class="b" onclick="okReq('${a.id}')">✅</button> <button class="b" onclick="noReq('${a.id}')">❌</button></span></div>`).join("")+`</div>`;
+  const l=P.filter(a=>a.status==="pending");if(!l.length)return"";
+  return`<div class="card" style="margin-top:14px"><b>📨 Demandes d’accès (${l.length})</b>`+l.map(a=>`<div class="top" style="margin-top:8px"><span>${esc(a.pseudo)} <span class="meta">${fd(String(a.created_at).slice(0,10))}</span></span><span><select id="rq${a.id}">${ROLES.map(r=>`<option value="${r.id}">${r.n}</option>`).join("")}</select> <button class="b" onclick="okReq('${a.id}')">✅</button> <button class="b" onclick="delS('${a.id}')">❌</button></span></div>`).join("")+`</div>`;
 }
 function pgStaff(){
-  let l=S.staff.filter(m=>!sf||getRoles(m).includes(sf));
+  let l=members().filter(m=>!sf||getRoles(m).includes(sf));
   if(ssort==="name")l.sort(byName);
-  else if(ssort==="online")l.sort((a,b)=>(isOnline(b)-isOnline(a))||(bestRoleIdx(a)-bestRoleIdx(b))||byName(a,b));
+  else if(ssort==="online")l.sort((a,b)=>(onlineP(b)-onlineP(a))||(bestRoleIdx(a)-bestRoleIdx(b))||byName(a,b));
   else l.sort((a,b)=>(bestRoleIdx(a)-bestRoleIdx(b))||byName(a,b));
-  const onl=S.staff.filter(isOnline).length;
-  return hd("Archive restreinte · Effectifs","👥 Liste du staff",`${S.staff.length} membre(s) · 🟢 ${onl} connecté(s). ${ADM?"Mode admin : cumul des rôles, modification de la liste et gestion des mots de passe.":"Lecture seule."}`)+
-  (ADM?`<form class="add card" onsubmit="addS(event)"><input name="n" placeholder="Pseudo" required maxlength="40"><input name="d" placeholder="Discord / contact" maxlength="40"><select name="r">${ROLES.map(r=>`<option value="${r.id}">${r.n}</option>`).join("")}</select><button class="p">Ajouter</button></form>${reqH()}`:"")+
+  const tot=members().length,onl=members().filter(onlineP).length;
+  return hd("Archive restreinte · Effectifs","👥 Liste du staff",`${tot} membre(s) · 🟢 ${onl} connecté(s). ${ADM?"Mode admin : validation des accès, cumul des rôles, présence.":"Lecture seule."}`)+
+  (ADM?reqH():"")+
   `<div class="top" style="margin:16px 0 12px"><div style="display:flex;gap:8px;flex-wrap:wrap">
     <select onchange="sf=this.value;render()"><option value="">Tous les rôles</option>${ROLES.map(r=>`<option value="${r.id}" ${sf===r.id?"selected":""}>${r.i} ${r.n}</option>`).join("")}</select>
     <select onchange="ssort=this.value;render()">
@@ -409,44 +404,42 @@ function pgStaff(){
       <option value="name" ${ssort==="name"?"selected":""}>Tri : pseudo (A-Z)</option>
       <option value="online" ${ssort==="online"?"selected":""}>Tri : en ligne d'abord</option>
     </select></div>
-    ${ADM?`<button class="b" onclick="chPwd()">🔑 Mot de passe admin</button>`:""}</div>
+    <button class="b" onclick="chPwd()">🔑 Mon mot de passe</button></div>
   <div class="grid">`+l.map(m=>{
-    const mr=getRoles(m),main=roleOf(mr[0])||ROLES[0],on=isOnline(m);
+    const mr=getRoles(m),main=roleOf(mr[0])||ROLES[0],on=onlineP(m);
     return`<div class="card rc" style="--c:${main.c};cursor:default">
-      <b>${main.i} ${esc(m.n)}</b>
-      <div class="meta">${m.d?"Discord : "+esc(m.d):""}</div>
-      <div style="margin:4px 0">${mr.map(rid=>{const ro=roleOf(rid);return ro?`<span class="tag" style="border-color:${ro.c}88">${ro.i} ${ro.n}</span>`:""}).join("")}</div>
-      <div><span class="tag">${m.ab?"💤 Absent":"✅ Actif"}</span> ${on?`<span class="tag onl">🟢 En ligne</span>`:`<span class="tag">⚪ Hors ligne</span>`}</div>
+      <b>${main.i} ${esc(m.pseudo)}</b>
+      <div style="margin:6px 0 4px">${mr.map(rid=>{const ro=roleOf(rid);return ro?`<span class="tag" style="border-color:${ro.c}88">${ro.i} ${ro.n}</span>`:""}).join("")}</div>
+      <div><span class="tag">${m.absent?"💤 Absent":"✅ Actif"}</span> ${on?`<span class="tag onl">🟢 En ligne</span>`:`<span class="tag">⚪ Hors ligne</span>`}</div>
       ${ADM?`<div class="rchips">${ROLES.map(x=>`<span class="rchip ${mr.includes(x.id)?"sel":""}" onclick="toggleRole('${m.id}','${x.id}')">${x.i} ${x.n}</span>`).join("")}</div>
-      <div class="act" style="margin-top:10px"><button class="b" onclick="togS('${m.id}')">Présence</button>${m.acc?`<button class="b" title="Voir / réinitialiser le mot de passe" onclick="showPw('${m.id}')">👁️</button>`:""}<button class="b" onclick="delS('${m.id}')">🗑</button></div>`:""}
+      <div class="act" style="margin-top:10px"><button class="b" onclick="togS('${m.id}')">Présence</button>${m.id===ME.id?"":`<button class="b" onclick="delS('${m.id}')">🗑</button>`}</div>`:""}
     </div>`;
   }).join("")+`</div>`;
 }
-function addS(e){e.preventDefault();if(!ADM)return;const f=e.target,rv=f.r.value;S.staff.push({id:uid(),n:f.n.value.trim(),d:f.d.value.trim(),roles:[rv],r:rv,ab:false});save();render()}
-function togS(id){if(!ADM)return;const m=S.staff.find(x=>x.id===id);if(!m)return;m.ab=!m.ab;save();render()}
+function togS(id){if(!ADM)return;const m=P.find(x=>x.id===id);if(m)upd(id,{absent:!m.absent})}
 function toggleRole(id,rid){
   if(!ADM)return;
-  const m=S.staff.find(x=>x.id===id);if(!m)return;
+  const m=P.find(x=>x.id===id);if(!m)return;
   const cur=new Set(getRoles(m));
-  if(cur.has(rid)){if(cur.size===1)return;cur.delete(rid)}else cur.add(rid);
-  m.roles=[...cur].sort((a,b)=>roleIdx(a)-roleIdx(b));m.r=m.roles[0];
-  const acc=S.acc.find(a=>a.id===m.acc);
-  if(acc)acc.isAdmin=m.roles.includes("admin")||lc(m.n)===lc(DEFAULT_ADMIN_USER);
-  save();render();
+  if(cur.has(rid)){
+    if(cur.size===1)return;
+    if(id===ME.id&&rid==="admin")return toast("Tu ne peux pas retirer ton propre rôle admin.");
+    cur.delete(rid);
+  }else cur.add(rid);
+  const roles=[...cur].sort((a,b)=>roleIdx(a)-roleIdx(b));
+  upd(id,{roles,is_admin:roles.includes("admin")});
 }
 function okReq(id){
   if(!ADM)return;
-  const a=S.acc.find(x=>x.id===id),rv=$("rq"+id).value;if(!a)return;
-  a.st="ok";a.isAdmin=rv==="admin";
-  S.staff.push({id:uid(),n:a.p,d:a.p,roles:[rv],r:rv,ab:false,acc:id});save();render();
+  const rv=$("rq"+id).value;
+  upd(id,{status:"ok",roles:[rv],is_admin:rv==="admin"});
 }
-function noReq(id){if(!ADM)return;S.acc=S.acc.filter(x=>x.id!==id);save();render()}
-function delS(id){
-  if(!ADM)return;
-  const m=S.staff.find(x=>x.id===id);if(!m||m.isAdmin)return;
-  S.acc=S.acc.filter(a=>a.id!==m.acc);S.staff=S.staff.filter(x=>x.id!==id);
-  if(ME&&!S.acc.some(a=>a.id===ME))ME=null;
-  save();render();
+async function delS(id){
+  if(!ADM||id===ME.id)return;
+  if(!confirm("Supprimer définitivement ce compte ?"))return;
+  const r=await sb.rpc("app_delete_member",{member_id:id});
+  if(r.error)return toast("Suppression impossible.");
+  await pull();render();
 }
 
 /* ===== Calendrier ===== */
@@ -456,11 +449,11 @@ function pgCal(){
   if(!selD)selD=t;
   let c=["L","M","M","J","V","S","D"].map(x=>`<div class="dh">${x}</div>`).join("")+"<div></div>".repeat(first);
   for(let d=1;d<=n;d++){
-    const k=ds(y,m,d),e=S.events.filter(x=>x.d===k).length;
+    const k=ds(y,m,d),e=D.events.filter(x=>x.d===k).length;
     c+=`<div class="day ${k===t?"td":""} ${k===selD?"sel":""}" onclick="selD='${k}';render()">${d}${e?`<i>${e}</i>`:""}</div>`;
   }
-  const dayE=S.events.filter(x=>x.d===selD).sort((a,b)=>(a.h||"").localeCompare(b.h||""));
-  const up=S.events.filter(x=>x.d>=t).sort((a,b)=>(a.d+a.h).localeCompare(b.d+b.h)).slice(0,6);
+  const dayE=D.events.filter(x=>x.d===selD).sort((a,b)=>(a.h||"").localeCompare(b.h||""));
+  const up=D.events.filter(x=>x.d>=t).sort((a,b)=>(a.d+a.h).localeCompare(b.d+b.h)).slice(0,6);
   return hd("Archive restreinte · Agenda","📅 Calendrier des événements")+
   `<div class="calnav"><button class="b" onclick="cm(-1)">◀</button><b>${MN[m]} ${y}</b><button class="b" onclick="cm(1)">▶</button></div><div class="cal">${c}</div>
   <h3>${fd(selD)}</h3>${dayE.map(evH).join("")||'<p class="sub">Aucun événement ce jour.</p>'}
@@ -468,63 +461,85 @@ function pgCal(){
   <h3>Prochains événements</h3>${up.map(evH).join("")||'<p class="sub">Rien de prévu.</p>'}`;
 }
 function cm(d){calM=new Date(calM.getFullYear(),calM.getMonth()+d,1);render()}
-function addE(e){e.preventDefault();const f=e.target;S.events.push({id:uid(),t:f.t.value.trim(),d:selD,h:f.h.value,k:f.k.value,x:f.x.value.trim()});save();render()}
+function addE(e){e.preventDefault();const f=e.target,ev={id:uid(),t:f.t.value.trim(),d:selD,h:f.h.value,k:f.k.value,x:f.x.value.trim()};mut("events",a=>[...a,ev])}
 
 /* ===== Annonces, règlement, idées ===== */
 function pgAnn(){
-  const l=S.ann.slice().reverse().map(a=>`<div class="task" style="margin-top:10px"><b>📌 ${esc(a.t)}</b><div class="meta">${fd(a.d)}</div><div>${esc(a.x)}</div>${ADM?`<button class="b" style="margin-top:8px" onclick="delK('ann','${a.id}')">🗑</button>`:""}</div>`).join("");
+  const l=D.ann.slice().reverse().map(a=>`<div class="task" style="margin-top:10px"><b>📌 ${esc(a.t)}</b><div class="meta">${fd(a.d)}</div><div>${esc(a.x)}</div>${ADM?`<button class="b" style="margin-top:8px" onclick="delK('ann','${a.id}')">🗑</button>`:""}</div>`).join("");
   return hd("Archive restreinte · Communications","📢 Annonces",`Messages importants pour le staff${ADM?"":" (publication réservée à l’admin)"}.`)+
   (ADM?`<form class="add card" onsubmit="addA(event)"><input name="t" placeholder="Titre" required maxlength="80"><input name="x" placeholder="Message" required maxlength="400" style="flex:1 1 250px"><button class="p">Publier</button></form>`:"")+(l||'<p class="sub" style="margin-top:14px">Aucune annonce.</p>');
 }
-function addA(e){e.preventDefault();if(!ADM)return;const f=e.target;S.ann.push({id:uid(),t:f.t.value.trim(),x:f.x.value.trim(),d:today()});save();render()}
+function addA(e){e.preventDefault();if(!ADM)return;const f=e.target,a={id:uid(),t:f.t.value.trim(),x:f.x.value.trim(),d:today()};mut("ann",l=>[...l,a])}
 function pgRules(){
   return hd("Archive restreinte · Codex","📜 Règlement",ADM?"Modifiable (mode admin).":"Lecture seule.")+
-  (ADM?`<textarea style="min-height:320px" oninput="S.rules=this.value;save()" placeholder="Écris le règlement…">${esc(S.rules)}</textarea>`
-      :`<div class="card" style="white-space:pre-wrap">${esc(S.rules)||"Le règlement n’a pas encore été écrit."}</div>`);
+  (ADM?`<textarea style="min-height:320px" oninput="rulesIn(this.value)" placeholder="Écris le règlement…">${esc(D.rules)}</textarea>`
+      :`<div class="card" style="white-space:pre-wrap">${esc(D.rules)||"Le règlement n’a pas encore été écrit."}</div>`);
 }
 function pgIdeas(){
-  const l=S.ideas.slice().sort((a,b)=>b.v-a.v).map(i=>`<div class="task"><b>${esc(i.t)}</b><div class="act" style="margin-top:8px"><button class="b" onclick="vote('${i.id}')">👍 ${i.v}</button>${ADM?`<button class="b" onclick="delK('ideas','${i.id}')">🗑</button>`:""}</div></div>`).join("");
+  const l=D.ideas.slice().sort((a,b)=>b.v-a.v).map(i=>`<div class="task"><b>${esc(i.t)}</b><div class="act" style="margin-top:8px"><button class="b" onclick="vote('${i.id}')">👍 ${i.v}</button>${ADM?`<button class="b" onclick="delK('ideas','${i.id}')">🗑</button>`:""}</div></div>`).join("");
   return hd("Archive restreinte · Propositions","💡 Boîte à idées","Propose des idées pour le serveur et vote pour tes préférées.")+
   `<form class="add card" onsubmit="addI(event)"><input name="t" placeholder="Ton idée…" required maxlength="200"><button class="p">Proposer</button></form><div style="margin-top:14px">${l||'<p class="sub">Aucune idée pour le moment.</p>'}</div>`;
 }
-function addI(e){e.preventDefault();S.ideas.push({id:uid(),t:e.target.t.value.trim(),v:0});save();render()}
-function vote(id){const i=S.ideas.find(x=>x.id===id);if(i){i.v++;save();render()}}
+function addI(e){e.preventDefault();const i={id:uid(),t:e.target.t.value.trim(),v:0};mut("ideas",a=>[...a,i])}
+function vote(id){mut("ideas",a=>a.map(i=>i.id===id?{...i,v:i.v+1}:i))}
 
 /* ===== Suivi modération ===== */
 function pgSM(){
   if(!canView())return lockH("🛡️ Suivi modération");
   const e=canEdit("modo"),by={};
-  S.sanc.forEach(s=>by[s.b]=(by[s.b]||0)+1);
-  const l=S.sanc.filter(s=>!sq||lc(s.j).includes(lc(sq))).slice().reverse();
-  return hd("Archive restreinte · Modération","🛡️ Suivi de la modération",`${S.sanc.length} sanction(s) enregistrée(s).${e?"":" Lecture seule."}`)+
+  D.sanc.forEach(s=>by[s.b]=(by[s.b]||0)+1);
+  const l=D.sanc.filter(s=>!sq||lc(s.j).includes(lc(sq))).slice().reverse();
+  return hd("Archive restreinte · Modération","🛡️ Suivi de la modération",`${D.sanc.length} sanction(s) enregistrée(s).${e?"":" Lecture seule."}`)+
   (e?`<form class="add card" onsubmit="addSan(event)"><input name="j" placeholder="Joueur sanctionné" required maxlength="40"><select name="t">${SAN.map(x=>`<option>${x}</option>`).join("")}</select><input name="r" placeholder="Raison" required maxlength="200" style="flex:1 1 220px"><button class="p">Enregistrer</button></form>`:"")+
   `<h3>Par modérateur</h3><div class="grid">${Object.entries(by).map(([k,v])=>`<div class="card"><b>${esc(k)}</b><div class="meta">${v} sanction(s)</div></div>`).join("")||'<p class="sub">Aucune sanction.</p>'}</div>
   <div class="top" style="margin-top:18px"><input placeholder="🔍 Chercher un joueur (Entrée)" value="${esc(sq)}" onchange="sq=this.value;render()"></div>`+
-  l.map(s=>`<div class="task"><b>${s.t} — ${esc(s.j)}</b><div class="meta">${fd(s.d)} · par ${esc(s.b)}</div><div>${esc(s.r)}</div>${e?`<button class="b" style="margin-top:8px" onclick="delSan('${s.id}')">🗑</button>`:""}</div>`).join("");
+  l.map(s=>`<div class="task"><b>${esc(s.t)} — ${esc(s.j)}</b><div class="meta">${fd(s.d)} · par ${esc(s.b)}</div><div>${esc(s.r)}</div>${e?`<button class="b" style="margin-top:8px" onclick="delSan('${s.id}')">🗑</button>`:""}</div>`).join("");
 }
-function addSan(ev){ev.preventDefault();if(!canEdit("modo"))return;const f=ev.target;S.sanc.push({id:uid(),j:f.j.value.trim(),t:f.t.value,r:f.r.value.trim(),b:ADM?"Admin":meAcc().p,d:today()});save();render()}
-function delSan(id){if(!canEdit("modo"))return;S.sanc=S.sanc.filter(x=>x.id!==id);save();render()}
+function addSan(ev){ev.preventDefault();if(!canEdit("modo"))return;const f=ev.target,s={id:uid(),j:f.j.value.trim(),t:f.t.value,r:f.r.value.trim(),b:ME.pseudo,d:today()};mut("sanc",a=>[...a,s])}
+function delSan(id){if(canEdit("modo"))mut("sanc",a=>a.filter(x=>x.id!==id))}
 
 /* ===== Suivi recrutement ===== */
 function pgSR(){
   if(!canView())return lockH("📋 Suivi recrutement");
   const e=canEdit("recruteur");
-  return hd("Archive restreinte · Recrutement","📋 Suivi du recrutement",`${S.cand.length} candidature(s).${e?"":" Lecture seule."}`)+
+  return hd("Archive restreinte · Recrutement","📋 Suivi du recrutement",`${D.cand.length} candidature(s).${e?"":" Lecture seule."}`)+
   (e?`<form class="add card" onsubmit="addCand(event)"><input name="p" placeholder="Pseudo du candidat" required maxlength="40"><select name="r">${ROLES.map(r=>`<option value="${r.id}">${r.n}</option>`).join("")}</select><input name="n" placeholder="Notes" maxlength="200" style="flex:1 1 200px"><button class="p">Ajouter</button></form>`:"")+
   `<div class="cols c4">`+CS.map(s=>{
-    const l=S.cand.filter(c=>c.s===s);
+    const l=D.cand.filter(c=>c.s===s);
     return`<div class="col"><h3>${s} (${l.length})</h3>`+l.map(c=>{
       const r=roleOf(c.r)||ROLES[0];
       return`<div class="task"><b>${esc(c.p)}</b><div class="meta">${r.i} ${r.n} · ${fd(c.d)}</div>${c.n?`<div class="meta">${esc(c.n)}</div>`:""}${e?`<select onchange="setC('${c.id}',this.value)" style="width:100%;margin-top:6px">${CS.map(x=>`<option ${x===c.s?"selected":""}>${x}</option>`).join("")}</select><button class="b" style="margin-top:8px" onclick="delC('${c.id}')">🗑</button>`:""}</div>`;
     }).join("")+`</div>`;
   }).join("")+`</div>`;
 }
-function addCand(ev){ev.preventDefault();if(!canEdit("recruteur"))return;const f=ev.target;S.cand.push({id:uid(),p:f.p.value.trim(),r:f.r.value,n:f.n.value.trim(),s:"Reçue",d:today()});save();render()}
-function setC(id,s){if(!canEdit("recruteur"))return;const c=S.cand.find(x=>x.id===id);if(c){c.s=s;save();render()}}
-function delC(id){if(!canEdit("recruteur"))return;S.cand=S.cand.filter(x=>x.id!==id);save();render()}
+function addCand(ev){ev.preventDefault();if(!canEdit("recruteur"))return;const f=ev.target,c={id:uid(),p:f.p.value.trim(),r:f.r.value,n:f.n.value.trim(),s:"Reçue",d:today()};mut("cand",a=>[...a,c])}
+function setC(id,s){if(canEdit("recruteur"))mut("cand",a=>a.map(c=>c.id===id?{...c,s}:c))}
+function delC(id){if(canEdit("recruteur"))mut("cand",a=>a.filter(c=>c.id!==id))}
 
-const PAGES={staff:pgStaff,passwords:pgPasswords,cal:pgCal,ann:pgAnn,rules:pgRules,ideas:pgIdeas,suivimodo:pgSM,suivirecru:pgSR};
-ensureAdminSeed().then(render);
+const PAGES={staff:pgStaff,accounts:pgAccounts,cal:pgCal,ann:pgAnn,rules:pgRules,ideas:pgIdeas,suivimodo:pgSM,suivirecru:pgSR};
+
+/* ===== Démarrage ===== */
+function setupScreen(msg){
+  nav();
+  $("main").innerHTML=hd("Configuration requise","Base de données non connectée",msg||"Le site est prêt, il manque juste la connexion à la base de données.")+
+  `<div class="card"><p>Ouvre <b>index.html</b>, puis remplace en haut du script <code>SUPABASE_URL</code> et <code>SUPABASE_KEY</code> par les valeurs de ton projet Supabase (Project Settings → API). Les étapes complètes sont dans <b>LISEZ-MOI.md</b>.</p></div>`;
+}
+(async()=>{
+  if(!CONFIGURED||!window.supabase)return setupScreen(window.supabase||!CONFIGURED?"":"Impossible de charger la bibliothèque de la base de données (connexion internet ?).");
+  sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+  $("main").innerHTML=hd("Archive restreinte","Chargement…");
+  try{
+    const s=(await sb.auth.getSession()).data.session;
+    if(s){
+      const me=await sb.from("profiles").select("*").eq("id",s.user.id).single();
+      if(me.data&&me.data.status==="ok"){ME=me.data;ADM=!!ME.is_admin;await pull();sb.rpc("app_heartbeat")}
+      else await sb.auth.signOut();
+    }
+  }catch(e){}
+  render();
+})();
+window.addEventListener("pagehide",()=>{if(ME)sb.rpc("app_offline")});
+
 </script>
 </body>
 </html>
