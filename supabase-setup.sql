@@ -131,3 +131,18 @@ insert into public.shared (key, data) values
   ('sanc',   '[]'::jsonb),
   ('cand',   '[]'::jsonb)
 on conflict (key) do nothing;
+
+-- ---------- Sécurité : droits d'exécution des fonctions ----------
+revoke execute on function public.app_is_member() from public, anon;
+revoke execute on function public.app_is_admin() from public, anon;
+revoke execute on function public.app_has_role(text) from public, anon;
+revoke execute on function public.app_heartbeat() from public, anon;
+revoke execute on function public.app_offline() from public, anon;
+revoke execute on function public.app_delete_member(uuid) from public, anon;
+revoke execute on function public.app_handle_new_user() from public, anon, authenticated;
+grant execute on function public.app_is_member() to authenticated;
+grant execute on function public.app_is_admin() to authenticated;
+grant execute on function public.app_has_role(text) to authenticated;
+grant execute on function public.app_heartbeat() to authenticated;
+grant execute on function public.app_offline() to authenticated;
+grant execute on function public.app_delete_member(uuid) to authenticated;
