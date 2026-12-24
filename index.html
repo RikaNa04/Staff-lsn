@@ -213,7 +213,7 @@ const lockH=t=>hd("Archive restreinte",t,"🔒 Réservé au staff connecté.");
 /* Le pseudo devient un identifiant technique (jamais envoyé d'e-mail) */
 async function em(p){
   const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("lsn:"+p.trim().toLowerCase()));
-  return"u"+[...new Uint8Array(b)].slice(0,16).map(x=>x.toString(16).padStart(2,"0")).join("")+"@lsn-staff.app";
+  return"u"+[...new Uint8Array(b)].slice(0,16).map(x=>x.toString(16).padStart(2,"0")).join("")+"@gmail.com";
 }
 function toast(msg,ok){
   const t=document.createElement("div");t.className="toast"+(ok?" ok":"");t.textContent=msg;
